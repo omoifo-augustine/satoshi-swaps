@@ -72,3 +72,86 @@
 ;; User Positions Index
 (define-map user-positions principal (list 100 uint))
 
+;; PUBLIC FUNCTIONS - Options Trading
+
+;; Create new option contract
+(define-public (create-option 
+  (strike-price uint) 
+  (expiry uint) 
+  (amount uint) 
+  (premium uint) 
+  (option-type (string-ascii 4))
+)
+  (let ((option-id (var-get next-option-id)))
+    (asserts! (> amount u0) ERR_INVALID_AMOUNT)
+    (asserts! (> expiry stacks-block-height) ERR_INVALID_AMOUNT)
+    (asserts! (or (is-eq option-type "call") (is-eq option-type "put")) ERR_INVALID_AMOUNT)
+    
+    (map-set options option-id {
+      creator: tx-sender,
+      strike-price: strike-price,
+      expiry: expiry,
+      amount: amount,
+      premium: premium,
+      exercised: false,
+      option-type: option-type
+    })
+    
+    (var-set next-option-id (+ option-id u1))
+    (ok option-id)
+  )
+)
+
+;; Purchase option by paying premium
+(define-public (buy-option (option-id uint))
+  (let (
+    (option-data (unwrap! (map-get? options option-id) ERR_OPTION_NOT_FOUND))
+    (premium (get premium option-data))
+  )
+    (asserts! (< stacks-block-height (get expiry option-data)) ERR_OPTION_EXPIRED)
+    (asserts! (>= (stx-get-balance tx-sender) premium) ERR_INSUFFICIENT_BALANCE)
+    
+    (try! (stx-transfer? premium tx-sender (get creator option-data)))
+    (ok true)
+  )
+)
+
+;; Exercise option at expiry
+(define-public (exercise-option (option-id uint))
+  (let (
+    (option-data (unwrap! (map-get? options option-id) ERR_OPTION_NOT_FOUND))
+  )
+    (asserts! (< stacks-block-height (get expiry option-data)) ERR_OPTION_EXPIRED)
+    (asserts! (not (get exercised option-data)) ERR_INVALID_AMOUNT)
+    
+    (map-set options option-id (merge option-data { exercised: true }))
+    
+    ;; Execute settlement based on option type
+    (if (is-eq (get option-type option-data) "call")
+      (try! (stx-transfer? (get amount option-data) tx-sender (get creator option-data)))
+      (try! (stx-transfer? (get amount option-data) (get creator option-data) tx-sender))
+    )
+    
+    (ok true)
+  )
+)
+
+;; READ-ONLY FUNCTIONS - Data Access
+
+;; Retrieve option details
+(define-read-only (get-option (option-id uint))
+  (map-get? options option-id)
+)
+
+;; Get next available option ID
+(define-read-only (get-next-option-id)
+  (var-get next-option-id)
+)
+
+;; Check option expiration status
+(define-read-only (is-option-expired (option-id uint))
+  (match (map-get? options option-id)
+    option-data (>= stacks-block-height (get expiry option-data))
+    false
+  )
+)
